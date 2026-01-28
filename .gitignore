@@ -1,0 +1,31 @@
+# Datasets
+imagenet/
+ImageNet/
+ILSVRC/
+data/
+*.tar
+*.tar.gz
+*.zip
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Logs / outputs
+logs/
+outputs/
+runs/
+
+# Env
+feda_env/
+.env
+# ImageNet
+imagenet/
+ImageNet/
+ILSVRC/
+data/imagenet/
+
+# Archives
+*.tar
+*.tar.gz
+*.zip
