@@ -83,57 +83,51 @@ def main():
     print(f">>> Setup: Attack={args.attack_method} + Fusion={args.fusion_strategy} ({args.model_type})")
 
     # --- [Logic] Attack Params parsing from 'attack_method' string ---
-    # 1. DI check
-    use_di = 'DI' in args.attack_method
-    # 2. Momentum check (I-FGSM means Iterative-only => decay=0.0)
-    # MI-FGSM or default implies momentum=1.0
+    # 1. DI Probability 설정
+    if 'DI' in args.attack_method:
+        di_prob = 0.5  # DI 공격이면 50% 확률 적용
+    else:
+        di_prob = 0.0  # 일반 공격이면 DI 절대 적용 안 함
+        
+    # 2. Decay (Momentum) 설정
     if 'I-FGSM' in args.attack_method and 'MI' not in args.attack_method: 
-        # Case: I-FGSM or DI-I-FGSM
         decay = 0.0
     else:
-        # Case: MI-FGSM, DI-MI-FGSM
         decay = 1.0
     
-    kwargs = {'eps': EPS, 'alpha': ALPHA, 'steps': STEPS, 'decay': decay}
+    # kwargs에 prob 추가
+    kwargs = {'eps': EPS, 'alpha': ALPHA, 'steps': STEPS, 'decay': decay, 'prob': di_prob}
 
-    # --- [Branch] Standalone Method vs Fusion Strategy ---
-    
-    # 1. Standalone Method (SMER, SVRE, CWA) - They consume 'use_di' and 'decay'
+    # --- Strategy Setup ---
     if args.fusion_strategy in ['SMER', 'SVRE', 'CWA']:
         fusion = None
+        # Standalone 공격들도 kwargs를 통해 prob를 받음 -> BaseAttack에서 처리
         if args.fusion_strategy == 'SMER':
-            attacker = SMER(source_models, use_di=use_di, **kwargs)
+            # SMER 내부에서 use_di 대신 self.di(p=prob)를 쓰게 됨
+            attacker = SMER(source_models, **kwargs)
         elif args.fusion_strategy == 'SVRE':
-            attacker = SVRE(source_models, use_di=use_di, **kwargs)
+            attacker = SVRE(source_models, **kwargs)
         elif args.fusion_strategy == 'CWA':
-            attacker = MICWA(source_models, use_di=use_di, **kwargs)
-        else:
-            raise ValueError("Unknown Standalone Strategy")
+            attacker = MICWA(source_models, **kwargs)
             
-    # 2. Fusion Strategy (AdaEA, G-CRA) - They wrap a Base Attack
-    else:
-        # Select Fusion
+    else: # Fusion (AdaEA, G-CRA)
         if args.fusion_strategy == 'AdaEA':
             fusion = AdaEAFusion(beta=10.0)
         elif args.fusion_strategy == 'G-CRA':
             fusion = GCRA(source_models, DEVICE)
-        else: # Fallback
+        else:
             fusion = SimpleAvg(source_models, DEVICE)
             
         fusion.models = source_models
         fusion.device = DEVICE
         
-        # Select Base Attack Class based on string
-        # I-FGSM is just MIFGSM with decay=0 (handled by kwargs)
+        # Base Attack 생성 (여기서 kwargs의 prob가 들어감)
         if 'DI' in args.attack_method:
-             # DI-MI-FGSM or DI-I-FGSM
              if 'MI' in args.attack_method: 
-                 attacker = DMIFGSM(fusion, **kwargs) # DI + Momentum
+                 attacker = DMIFGSM(fusion, **kwargs)
              else:
-                 # DI-FGSM (Iterative)
                  attacker = DIFGSM(fusion, **kwargs)
         else:
-             # MI-FGSM or I-FGSM
              attacker = MIFGSM(fusion, **kwargs)
 
     # Run Loop
