@@ -1,4 +1,6 @@
 # Datasets
+data/CIFAR-100
+data/imagenet/
 imagenet/
 ImageNet/
 ILSVRC/
