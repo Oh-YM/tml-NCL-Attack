@@ -31,3 +31,6 @@ data/imagenet/
 *.tar
 *.tar.gz
 *.zip
+
+# 실험 결과
+'실험 결과'/

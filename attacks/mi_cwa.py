@@ -1,58 +1,68 @@
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 from .base import AttackBase
 
 class MICWA(AttackBase):
-    """
-    MI-CWA: Momentum Iterative with Carlini-Wagner Loss
-    특징: CrossEntropy 대신 Logit Margin을 최대화하는 Loss 사용
-    """
-    def __init__(self, model, eps=16/255, alpha=1.6/255, steps=10, decay=1.0, kappa=0):
+    def __init__(self, model, eps=8/255, alpha=2/255, steps=10, decay=1.0, use_di=False, **kwargs):
         super().__init__(model, eps, alpha, steps, decay)
-        self.kappa = kappa
+        self.models = self.model if isinstance(self.model, list) else [self.model]
+        self.reverse_step_size = self.alpha / 3
+        self.inner_step_size = self.alpha
+        self.mu = decay # decay 파라미터를 momentum factor(mu)로 사용
+        self.use_di = use_di
 
-    def cw_loss(self, logits, labels):
-        # Target Logits
-        target_logits = logits.gather(1, labels.view(-1, 1)).squeeze(1)
+    def forward(self, x, y):
+        x = x.clone().detach().to(self.device)
+        y = y.clone().detach().to(self.device)
+        x_orig = x.clone().detach()
+        momentum_outer = torch.zeros_like(x)
         
-        # Max of Other Logits
-        # 정답 클래스를 제외하고 가장 큰 값 찾기
-        one_hot = torch.zeros_like(logits).scatter(1, labels.view(-1, 1), 1)
-        other_logits = logits - 1e10 * one_hot
-        max_others = other_logits.max(dim=1)[0]
-        
-        # Untargeted Attack: Maximize (max_others - target)
-        # 즉, 정답 확률은 낮추고 다른 확률은 높임
-        loss = torch.clamp(max_others - target_logits, min=-self.kappa)
-        return loss.mean()
-
-    def forward(self, images, labels):
-        images = images.clone().detach().to(self.device)
-        labels = labels.clone().detach().to(self.device)
-        x = images.clone().detach()
-        momentum = torch.zeros_like(x)
-
         for _ in range(self.steps):
+            # 1. Reverse Step
             x.requires_grad = True
+            logits = torch.zeros(x.shape[0], 1000).to(self.device)
+            for m in self.models:
+                # [DI 적용]
+                x_in = self.apply_transforms(x) if self.use_di else x
+                logits += m(x_in)
             
-            # Ensemble Logits
-            logits_list = [m(x) for m in self.model]
-            avg_logits = torch.mean(torch.stack(logits_list), dim=0)
+            loss_reverse = F.cross_entropy(logits / len(self.models), y)
+            grad_reverse = torch.autograd.grad(loss_reverse, x)[0].detach()
+            x.requires_grad = False
+            x = x - self.reverse_step_size * grad_reverse.sign()
             
-            # Calculate CW Loss
-            loss = self.cw_loss(avg_logits, labels)
+            delta = torch.clamp(x - x_orig, -self.eps, self.eps)
+            x = torch.clamp(x_orig + delta, 0, 1).detach()
             
-            grad = torch.autograd.grad(loss, x)[0]
+            # 2. Inner Optimization
+            inner_momentum = torch.zeros_like(x)
+            for m in self.models:
+                x.requires_grad = True
+                x_in = self.apply_transforms(x) if self.use_di else x
+                loss_inner = F.cross_entropy(m(x_in), y)
+                grad_inner = torch.autograd.grad(loss_inner, x)[0].detach()
+                x.requires_grad = False
+                
+                grad_l2_norm = torch.norm(grad_inner.view(x.shape[0], -1), p=2, dim=1).view(-1, 1, 1, 1) + 1e-12
+                normalized_grad = grad_inner / grad_l2_norm
+                
+                # Momentum (mu = self.decay)
+                inner_momentum = self.mu * inner_momentum + normalized_grad
+                x = x + self.inner_step_size * inner_momentum
+                
+                delta = torch.clamp(x - x_orig, -self.eps, self.eps)
+                x = torch.clamp(x_orig + delta, 0, 1).detach()
+
+            # 3. Outer Update
+            fake_grad = x - x_orig
+            fake_grad_l1_norm = torch.norm(fake_grad.view(x.shape[0], -1), p=1, dim=1).view(-1, 1, 1, 1) + 1e-12
+            normalized_fake_grad = fake_grad / fake_grad_l1_norm
             
-            # Normalize
-            grad = grad / (torch.mean(torch.abs(grad), dim=(1,2,3), keepdim=True) + 1e-12)
+            momentum_outer = self.mu * momentum_outer + normalized_fake_grad
+            x = x_orig + self.alpha * momentum_outer.sign()
             
-            # Momentum
-            momentum = self.decay * momentum + grad
-            
-            # Update
-            x = x.detach() + self.alpha * momentum.sign()
-            delta = torch.clamp(x - images, -self.eps, self.eps)
-            x = torch.clamp(images + delta, 0, 1).detach()
+            delta = torch.clamp(x - x_orig, -self.eps, self.eps)
+            x = torch.clamp(x_orig + delta, 0, 1).detach()
             
         return x

@@ -1,5 +1,3 @@
-# 변환(DI), 파라미터 조작(DPA), Gradient 추출
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -8,7 +6,6 @@ class DI_Transform(nn.Module):
     def __init__(self, p=0.5):
         super().__init__()
         self.p = p
-    
     def forward(self, x):
         if torch.rand(1).item() > self.p: return x
         h, w = x.shape[-2], x.shape[-1]
@@ -20,67 +17,56 @@ class DI_Transform(nn.Module):
         pad_top = pad_h // 2; pad_bottom = pad_h - pad_top
         return F.pad(resized_x, (pad_left, pad_right, pad_top, pad_bottom))
 
-class BaseAttack:
-    def __init__(self, fusion, eps=8/255, alpha=2/255, steps=10, decay=1.0):
-        self.fusion = fusion
+class AttackBase:
+    def __init__(self, model_or_fusion, eps=8/255, alpha=2/255, steps=10, decay=1.0):
+        # 1. 모델 리스트 관리 (Fusion이 있는 경우와 없는 경우 구분)
+        if hasattr(model_or_fusion, 'models'): # Fusion 객체인 경우
+            self.fusion = model_or_fusion
+            self._models = self.fusion.models
+            self.device = self.fusion.device
+        else: # Standalone (SVRE 등)인 경우
+            self.fusion = None
+            self._models = model_or_fusion
+            self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+
         self.eps = eps
         self.alpha = alpha
         self.steps = steps
         self.decay = decay
-        self.device = fusion.device
         
-        # 기본 기능 (Subclass에서 켜고 끌 수 있음)
-        self.use_di = False
+        # [핵심 수정 1] GCRA 등에서 참조할 method 이름 자동 설정
+        self.method = self.__class__.__name__ 
+        
+        # DI Transform
         self.di = DI_Transform(p=0.5)
-        
-        # DPA (Test-time Parameter Noise)
-        self.use_dpa = False
-        self.dpa_std = 0.001
+
+    # [핵심 수정 2] Fusion 클래스들이 'attack.model'로 접근할 수 있게 함
+    @property
+    def model(self):
+        return self._models
 
     def apply_transforms(self, x):
-        """Fusion에서 사용할 Input Transform (DI 등)"""
-        if self.use_di:
-            return self.di(x)
+        # Subclass에서 필요시 return self.di(x) 등으로 오버라이드 가능
         return x
 
-    def _augment_parameters(self, model):
-        """DPA: 파라미터 노이즈"""
-        backup = {}
-        for name, param in model.named_parameters():
-            if param.requires_grad:
-                backup[name] = param.data.clone()
-                noise = torch.randn_like(param.data) * self.dpa_std
-                param.data.add_(noise)
-        return backup
-
-    def _restore_parameters(self, model, backup):
-        for name, param in model.named_parameters():
-            if param.requires_grad:
-                param.data = backup[name]
-
     def get_grad_from_model(self, model, x, y):
-        """단일 모델 Gradient 추출 (DPA 포함, VMI는 Override)"""
-        # 1. DPA Apply
-        backup = None
-        if self.use_dpa:
-            backup = self._augment_parameters(model)
-
-        # 2. Forward & Backward
-        x_curr = x.detach().clone(); x_curr.requires_grad = True
+        # [핵심 수정 3] Leaf Variable 에러 방지
+        # 기존 그래프와 끊어진 새로운 Leaf Tensor 생성
+        x_leaf = x.detach().clone()
+        x_leaf.requires_grad = True
         
-        # Fusion(AdaEA) 등에서 이 apply_transforms를 호출하게 됨
-        # 하지만 get_grad_from_model을 직접 호출하는 경우를 위해 여기서도 적용
-        x_in = self.apply_transforms(x_curr)
-        
+        x_in = self.apply_transforms(x_leaf)
         output = model(x_in)
         loss = F.cross_entropy(output, y)
-        grad = torch.autograd.grad(loss, x_curr)[0]
-
-        # 3. DPA Restore
-        if self.use_dpa:
-            self._restore_parameters(model, backup)
-            
+        
+        grad = torch.autograd.grad(loss, x_leaf)[0]
         return grad
 
-    def run(self, x, y):
+    def forward(self, images, labels):
         raise NotImplementedError
+    
+    def run(self, images, labels):
+        return self.forward(images, labels)
+
+# 호환성 유지
+BaseAttack = AttackBase

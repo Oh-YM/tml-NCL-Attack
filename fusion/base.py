@@ -1,12 +1,22 @@
-class BaseFusion:
-    def __init__(self, models, device):
-        self.models = models
-        self.device = device
-    
+import torch
+
+class FusionBase:
+    def __init__(self, models=None, device=None):
+        """
+        Fusion Strategy Base Class
+        - models: List of source models (Optional)
+        - device: Computation device
+        """
+        self.models = models if models is not None else []
+        self.device = device if device is not None else ('cuda' if torch.cuda.is_available() else 'cpu')
+
     def get_aggregated_grad(self, x, y, attack_instance):
         """
-        x: 입력 이미지
-        y: 정답 라벨
-        attack_instance: get_grad 함수를 호출하기 위한 Attack 객체 (DI Transform 등을 사용하기 위해)
+        x: Input Image
+        y: True Label
+        attack_instance: Helper object to call get_grad_from_model
         """
         raise NotImplementedError
+
+# [호환성 유지] 기존 코드(GCRA)가 BaseFusion을 찾아도 문제 없게 별칭(Alias) 설정
+BaseFusion = FusionBase
