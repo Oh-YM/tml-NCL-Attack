@@ -16,7 +16,6 @@ class DI_Transform(nn.Module):
         h, w = x.shape[-2], x.shape[-1]
         img_resize = int(h * self.resize_rate)
         
-        # Resize range: [h, img_resize]
         rnd = torch.randint(h, img_resize, (1,)).item()
         
         # Resize
@@ -32,16 +31,10 @@ class DI_Transform(nn.Module):
         
         padded = F.pad(resized_x, (pad_left, pad_right, pad_top, pad_bottom))
         
-        # 다시 원래 크기로 줄이거나(Base), 그대로 쓰거나는 구현에 따라 다름.
-        # 보통 DI는 Padded된 상태로 모델에 넣지만, 여기서는 원본 사이즈 유지를 위해 다시 Interpolate하거나
-        # 224 크기로 Random Crop 하는 것이 일반적입니다.
-        # 여기서는 가장 표준적인 "Resize to >224 then Random Crop back to 224" 대신
-        # "Random Resize & Pad" 방식을 쓰되 출력 크기를 맞춥니다.
-        
         return F.interpolate(padded, size=(h, w), mode='bilinear', align_corners=False)
 
 class AttackBase:
-    # [수정] prob 인자 추가 (기본값 0.0 -> DI 꺼둠)
+    # prob 인자 유지 (DI 제어용)
     def __init__(self, model_or_fusion, eps=8/255, alpha=2/255, steps=10, decay=1.0, prob=0.0):
         # 1. 모델 리스트 관리
         if hasattr(model_or_fusion, 'models'): # Fusion 객체
@@ -59,7 +52,7 @@ class AttackBase:
         self.decay = decay
         self.method = self.__class__.__name__
         
-        # [핵심] 외부에서 받은 prob로 DI 설정
+        # DI 설정 (prob가 0.0이면 DI 비활성)
         self.di = DI_Transform(p=prob)
 
     @property
@@ -73,7 +66,6 @@ class AttackBase:
         x_leaf = x.detach().clone()
         x_leaf.requires_grad = True
         
-        # 여기서 DI가 적용됨 (prob가 0이면 적용 안 됨)
         x_in = self.apply_transforms(x_leaf)
         output = model(x_in)
         loss = F.cross_entropy(output, y)
@@ -86,3 +78,6 @@ class AttackBase:
     
     def run(self, images, labels):
         return self.forward(images, labels)
+
+# [중요] 옛날 코드(gra.py 등)와의 호환성을 위해 이름 추가
+BaseAttack = AttackBase
