@@ -1,152 +1,119 @@
 import os
-import glob
 import json
+import glob
 import pandas as pd
-import numpy as np
+import warnings
 
-# --- 설정 ---
-RESULT_DIRS = {
-    "NCL": "logs/ncl_results",          # NCL 결과 경로
-    "Standard": "logs/standard_results" # Standard 결과 경로
-}
-OUTPUT_CSV = "paper_table_results.csv"
+# 경고 메시지 무시 (깔끔한 출력을 위해)
+warnings.filterwarnings("ignore")
 
-# 1. 논문 스타일에 맞게 이름 매핑
-NAME_MAPPING = {
-    # Fusion 전략 이름 변경
-    "SimpleAvg": "Ens",
-    "G-CRA": "Ours",
-    "MI-CWA": "CWA",
-    "MICWA": "CWA",
-    # Base Attack 이름 순서 정렬용 (정렬 키로 사용)
-    "I-FGSM": 0,
-    "MI-FGSM": 1,
-    "DI-FGSM": 2,
-    "DI-MI-FGSM": 3
-}
+# 설정: 결과가 저장된 폴더 (bash 파일에서 설정한 경로)
+LOG_DIR = "logs/ncl_final_results"
 
-# 2. 모델 그룹 정의 (사용자가 실험한 모델 기준)
-VICTIM_GROUPS = {
-    "ViTs": ["ViT-B", "Swin-B"],
-    "CNNs": ["ResNet-152", "DenseNet-201"]
-}
+# Victim 모델 그룹 정의
+VITS = ['ViT-B', 'Swin-B']
+CNNS = ['ResNet-152', 'DenseNet-201']
 
-def load_data():
-    data_list = []
-    print("🔍 Reading result files...")
+def collect_data(log_dir):
+    # 하위 폴더까지 모든 .json 파일 검색
+    files = glob.glob(os.path.join(log_dir, "**/*.json"), recursive=True)
     
-    for source_type, dir_path in RESULT_DIRS.items():
-        if not os.path.exists(dir_path):
-            continue
-            
-        json_files = glob.glob(os.path.join(dir_path, "**/*.json"), recursive=True)
-        
-        for filepath in json_files:
-            try:
-                with open(filepath, 'r') as f:
-                    entry = json.load(f)
+    if not files:
+        print(f"❌ No JSON files found in {log_dir}")
+        return pd.DataFrame()
+
+    records = []
+    print(f">>> Found {len(files)} result files. Processing...")
+
+    for f in files:
+        try:
+            with open(f, 'r') as json_file:
+                data = json.load(json_file)
                 
-                # 데이터 추출
-                base_attack = entry.get('attack', 'Unknown')
-                fusion = entry.get('fusion', 'Ens')
-                victim = entry.get('victim', 'Unknown')
-                asr = entry.get('asr', 0.0)
+                # Fusion 이름 정리 (SimpleAvg -> Ens)
+                fusion = data.get('fusion', 'Unknown')
+                if fusion == 'SimpleAvg':
+                    fusion = 'Ens'
                 
-                # Standalone (fusion=None) 처리
-                if fusion is None or fusion == 'None' or fusion == 'SimpleAvg':
-                    fusion = "Ens"
-                
-                # 이름 매핑 (G-CRA -> Ours 등)
-                fusion_display = NAME_MAPPING.get(fusion, fusion)
-                
-                data_list.append({
-                    "Source": source_type,
-                    "Base": base_attack,
-                    "Attack": fusion_display,
-                    "Victim": victim,
-                    "ASR": asr
+                records.append({
+                    'Base Attack': data.get('attack', 'Unknown'),
+                    'Fusion': fusion,
+                    'Victim': data.get('victim', 'Unknown'),
+                    'ASR': float(data.get('asr', 0.0))
                 })
-            except Exception as e:
-                print(f"❌ Error parsing {filepath}: {e}")
-                
-    return pd.DataFrame(data_list)
+        except Exception as e:
+            print(f"⚠️ Error reading {f}: {e}")
 
-def create_table(df):
+    return pd.DataFrame(records)
+
+def process_table(df):
     if df.empty:
-        print("❌ No data found.")
-        return
+        return None
 
-    # 1. 피벗 테이블 생성 (행: Source, Base, Attack / 열: Victim)
-    pivot_df = df.pivot_table(
-        index=["Source", "Base", "Attack"], 
-        columns="Victim", 
-        values="ASR"
-    ).reset_index()
-
-    # 2. 컬럼 존재 여부 확인 및 0.0 처리
-    all_victims = VICTIM_GROUPS["ViTs"] + VICTIM_GROUPS["CNNs"]
-    for v in all_victims:
-        if v not in pivot_df.columns:
-            pivot_df[v] = np.nan # 없는 모델은 NaN 처리
-
-    # 3. 그룹별 평균 계산
-    # ViT Avg
-    vit_cols = [c for c in VICTIM_GROUPS["ViTs"] if c in pivot_df.columns]
-    pivot_df["ViT Avg"] = pivot_df[vit_cols].mean(axis=1)
-    
-    # CNN Avg
-    cnn_cols = [c for c in VICTIM_GROUPS["CNNs"] if c in pivot_df.columns]
-    pivot_df["CNN Avg"] = pivot_df[cnn_cols].mean(axis=1)
-
-    # 4. 컬럼 순서 재배치 (논문 스타일: ViTs -> ViT Avg -> CNNs -> CNN Avg)
-    final_cols = ["Source", "Base", "Attack"] + \
-                 VICTIM_GROUPS["ViTs"] + ["ViT Avg"] + \
-                 VICTIM_GROUPS["CNNs"] + ["CNN Avg"]
-    
-    pivot_df = pivot_df[final_cols]
-
-    # 5. 행 정렬 (Base Attack 순서 -> Attack 전략 순서)
-    # 정렬을 위해 임시 랭크 컬럼 생성
-    pivot_df["Base_Rank"] = pivot_df["Base"].map(lambda x: NAME_MAPPING.get(x, 99))
-    
-    # Attack 정렬 순서 정의 (Ens -> SVRE -> AdaEA -> CWA -> SMER -> Ours)
-    attack_order = ["Ens", "SVRE", "AdaEA", "CWA", "SMER", "Ours"]
-    pivot_df["Attack_Rank"] = pivot_df["Attack"].map(
-        lambda x: attack_order.index(x) if x in attack_order else 99
+    # Pivot Table 생성 (행: 공격+융합, 열: Victim, 값: ASR)
+    pivot = df.pivot_table(
+        index=['Base Attack', 'Fusion'], 
+        columns='Victim', 
+        values='ASR', 
+        aggfunc='mean'
     )
     
-    # 정렬 수행
-    pivot_df = pivot_df.sort_values(by=["Source", "Base_Rank", "Attack_Rank"])
+    # 존재하는 컬럼만 필터링
+    existing_vits = [c for c in VITS if c in pivot.columns]
+    existing_cnns = [c for c in CNNS if c in pivot.columns]
     
-    # 임시 컬럼 삭제
-    pivot_df = pivot_df.drop(columns=["Base_Rank", "Attack_Rank"])
+    # 평균 계산
+    if existing_vits:
+        pivot['ViT Avg'] = pivot[existing_vits].mean(axis=1)
+    if existing_cnns:
+        pivot['CNN Avg'] = pivot[existing_cnns].mean(axis=1)
+        
+    # 전체 평균 (Total Avg)
+    all_victims = existing_vits + existing_cnns
+    if all_victims:
+        pivot['Total Avg'] = pivot[all_victims].mean(axis=1)
 
-    return pivot_df
+    # 컬럼 순서 정렬 (보기 좋게)
+    desired_order = ['ViT-B', 'Swin-B', 'ViT Avg', 'ResNet-152', 'DenseNet-201', 'CNN Avg', 'Total Avg']
+    final_cols = [c for c in desired_order if c in pivot.columns]
+    pivot = pivot[final_cols]
 
-def main():
-    df = load_data()
-    final_table = create_table(df)
+    # 인덱스 리셋 및 정렬 (I-FGSM -> MI-FGSM -> DI-MI-FGSM 순서)
+    pivot = pivot.reset_index()
     
-    if final_table is not None:
-        # CSV 저장
-        final_table.to_csv(OUTPUT_CSV, index=False)
-        print(f"\n✅ Table saved to '{OUTPUT_CSV}'")
-        
-        # 터미널 출력 포맷팅
-        pd.options.display.float_format = '{:.1f}'.format
-        pd.options.display.max_rows = 100
-        pd.options.display.width = 1000
-        
-        print("\n" + "="*100)
-        print("📄 Paper-Style Experiment Results")
-        print("="*100)
-        
-        # Source별로 나누어 출력 (NCL vs Standard)
-        for source in final_table["Source"].unique():
-            print(f"\n>>> Source Model: {source}")
-            sub_df = final_table[final_table["Source"] == source].drop(columns=["Source"])
-            print(sub_df.to_string(index=False))
-            print("-" * 100)
+    # 정렬 순서 매핑
+    attack_order = {'I-FGSM': 0, 'MI-FGSM': 1, 'DI-MI-FGSM': 2}
+    pivot['sort_key'] = pivot['Base Attack'].map(attack_order).fillna(99)
+    
+    # 융합 전략 정렬 (Ens -> ... -> NAMEA)
+    # pivot = pivot.sort_values(by=['sort_key', 'Fusion']) # 알파벳 순
+    pivot = pivot.sort_values(by=['sort_key']) 
+    pivot = pivot.drop('sort_key', axis=1)
+
+    return pivot
 
 if __name__ == "__main__":
-    main()
+    df_raw = collect_data(LOG_DIR)
+    
+    if not df_raw.empty:
+        final_table = process_table(df_raw)
+        
+        # 콘솔 출력 포맷 설정
+        pd.set_option('display.max_columns', None)
+        pd.set_option('display.width', 1000)
+        pd.set_option('display.float_format', '{:.2f}'.format)
+        
+        print("\n" + "="*100)
+        print(" 📊 NCL Experiment Results Summary (Input Grad + Soft Shield + Capacity)")
+        print("="*100)
+        
+        # 마크다운 포맷으로 출력 (복사해서 바로 쓰기 좋음)
+        print(final_table.to_markdown(index=False, floatfmt=".1f"))
+        print("="*100)
+        
+        # CSV 저장
+        output_csv = "ncl_final_summary.csv"
+        final_table.to_csv(output_csv, index=False, float_format='%.2f')
+        print(f"✅ Summary saved to '{output_csv}'")
+    else:
+        print("❌ No data to process.")

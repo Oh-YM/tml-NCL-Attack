@@ -7,7 +7,7 @@ import os
 import argparse
 import json
 from tqdm import tqdm
-from utils.helper import seed_everything # utils/helper.py에 있어야 함
+from utils.helper import seed_everything
 
 # Import Attacks
 from attacks.fgsm import FGSM
@@ -17,6 +17,7 @@ from attacks.dmifgsm import DMIFGSM
 from attacks.svre import SVRE
 from attacks.smer import SMER
 from attacks.mi_cwa import MICWA
+from attacks.namea import NAMEA  # [New] NAMEA 추가
 
 # Import Fusions
 from fusion.simple_avg import SimpleAvg
@@ -28,13 +29,16 @@ EPS = 8/255
 ALPHA = 2/255
 STEPS = 10
 
+# --- Normalization Wrapper ---
 class NormalizationWrapper(nn.Module):
     def __init__(self, model):
-        super().__init__()
+        super(NormalizationWrapper, self).__init__()
         self.model = model
         self.register_buffer('mean', torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
         self.register_buffer('std', torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
+
     def forward(self, x):
+        # [0, 1] 입력 -> Normalize -> Model Forward
         return self.model((x - self.mean) / self.std)
 
 def get_args():
@@ -42,7 +46,7 @@ def get_args():
     parser.add_argument('--gpu_id', type=str, default='0')
     parser.add_argument('--victim', type=str, required=True)
     parser.add_argument('--attack_method', type=str, required=True) # e.g. DI-MI-FGSM
-    parser.add_argument('--fusion_strategy', type=str, default='SimpleAvg') # e.g. SMER, G-CRA
+    parser.add_argument('--fusion_strategy', type=str, default='SimpleAvg') # e.g. SMER, G-CRA, NAMEA
     parser.add_argument('--model_type', type=str, default='ncl', choices=['ncl', 'standard'])
     parser.add_argument('--batch_size', type=int, default=16)
     parser.add_argument('--max_samples', type=int, default=1000)
@@ -53,20 +57,47 @@ def get_args():
 def load_source_models(model_type):
     print(f">>> Loading Source Models ({model_type})...")
     models = []
-    configs = [('ResNet-18', 'resnet18.a1_in1k'), ('Inception-v3', 'inception_v3.tv_in1k'),
-               ('ViT-Tiny', 'vit_tiny_patch16_224.augreg_in21k'), ('DeiT-Tiny', 'deit_tiny_patch16_224.fb_in1k')]
+    
+    # 학습 코드와 동일한 모델명 매핑
+    configs = [
+        ('ResNet-18', 'resnet18.a1_in1k'), 
+        ('Inception-v3', 'inception_v3.tv_in1k'),
+        ('ViT-Tiny', 'vit_tiny_patch16_224.augreg_in21k'), 
+        ('DeiT-Tiny', 'deit_tiny_patch16_224.fb_in1k')
+    ]
+    
+    # 체크포인트 경로
     base_path = "checkpoints/imagenet/ncl"
+    
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
     for key, timm_name in configs:
         if model_type == 'ncl':
             pth_path = os.path.join(base_path, f"{key}_ncl.pth")
+            
+            # 구조 생성 (Pretrained=False)
             net = timm.create_model(timm_name, pretrained=False, num_classes=1000)
+            
+            # Wrapper 씌우기
             net = NormalizationWrapper(net)
-            net.model.load_state_dict(torch.load(pth_path, map_location='cpu'))
+            
+            # 가중치 로드
+            if os.path.exists(pth_path):
+                # net.model에 로드하는 것이 핵심 (Wrapper 내부의 진짜 모델)
+                net.model.load_state_dict(torch.load(pth_path, map_location='cpu'))
+                print(f"    ✅ Loaded NCL: {key}")
+            else:
+                raise FileNotFoundError(f"❌ Checkpoint not found: {pth_path}\n   -> Run 'train_ncl_grad_multi_gpu.py' first.")
+                
         else:
+            # Standard 모델 (ImageNet Pretrained)
             net = timm.create_model(timm_name, pretrained=True, num_classes=1000)
             net = NormalizationWrapper(net)
-        net.to(DEVICE).eval()
+            print(f"    ✅ Loaded Standard: {key}")
+
+        net.to(device).eval()
         models.append(net)
+        
     return models
 
 def main():
@@ -77,8 +108,16 @@ def main():
     source_models = load_source_models(args.model_type)
     
     # Victim Load
-    victim_map = {'ResNet-152': 'resnet152', 'DenseNet-201': 'densenet201', 'ViT-B': 'vit_base_patch16_224', 'Swin-B': 'swin_base_patch4_window7_224'}
-    victim_model = timm.create_model(victim_map.get(args.victim, args.victim), pretrained=True).to(DEVICE).eval()
+    victim_map = {
+        'ResNet-152': 'resnet152', 
+        'DenseNet-201': 'densenet201', 
+        'ViT-B': 'vit_base_patch16_224', 
+        'Swin-B': 'swin_base_patch4_window7_224'
+    }
+    # Victim은 항상 Pretrained Standard 모델 사용
+    victim_name = victim_map.get(args.victim, args.victim)
+    victim_model = timm.create_model(victim_name, pretrained=True)
+    victim_model = NormalizationWrapper(victim_model).to(DEVICE).eval()
 
     print(f">>> Setup: Attack={args.attack_method} + Fusion={args.fusion_strategy} ({args.model_type})")
 
@@ -98,19 +137,25 @@ def main():
     # kwargs에 prob 추가
     kwargs = {'eps': EPS, 'alpha': ALPHA, 'steps': STEPS, 'decay': decay, 'prob': di_prob}
 
+    attacker = None
+    fusion = None
+
     # --- Strategy Setup ---
-    if args.fusion_strategy in ['SMER', 'SVRE', 'CWA']:
-        fusion = None
-        # Standalone 공격들도 kwargs를 통해 prob를 받음 -> BaseAttack에서 처리
+    # Standalone Attacks (Ensemble Logic Included)
+    if args.fusion_strategy in ['SMER', 'SVRE', 'CWA', 'NAMEA']:
         if args.fusion_strategy == 'SMER':
-            # SMER 내부에서 use_di 대신 self.di(p=prob)를 쓰게 됨
             attacker = SMER(source_models, **kwargs)
         elif args.fusion_strategy == 'SVRE':
             attacker = SVRE(source_models, **kwargs)
         elif args.fusion_strategy == 'CWA':
             attacker = MICWA(source_models, **kwargs)
+        elif args.fusion_strategy == 'NAMEA':
+            # NAMEA는 DI 설정을 내부적으로 처리하거나 무시할 수 있으나, 
+            # BaseAttack 상속이므로 kwargs 전달
+            attacker = NAMEA(source_models, **kwargs)
             
-    else: # Fusion (AdaEA, G-CRA)
+    # Fusion-based Attacks (Base Attack + Fusion Module)
+    else: 
         if args.fusion_strategy == 'AdaEA':
             fusion = AdaEAFusion(beta=10.0)
         elif args.fusion_strategy == 'G-CRA':
@@ -121,45 +166,76 @@ def main():
         fusion.models = source_models
         fusion.device = DEVICE
         
-        # Base Attack 생성 (여기서 kwargs의 prob가 들어감)
+        # Base Attack 생성
         if 'DI' in args.attack_method:
              if 'MI' in args.attack_method: 
                  attacker = DMIFGSM(fusion, **kwargs)
              else:
                  attacker = DIFGSM(fusion, **kwargs)
         else:
-             attacker = MIFGSM(fusion, **kwargs)
+            if 'MI' in args.attack_method:
+                attacker = MIFGSM(fusion, **kwargs)
+            else:
+                # I-FGSM (decay=0.0 handled by kwargs)
+                # FGSM 클래스가 따로 있지만, 여기선 MIFGSM 구조 사용 (momentum=0)
+                attacker = MIFGSM(fusion, **kwargs)
 
     # Run Loop
-    transform = transforms.Compose([transforms.Resize(256), transforms.CenterCrop(224), transforms.ToTensor()])
+    # Transform: Resize -> Crop -> ToTensor (Normalize는 Wrapper가 함)
+    transform = transforms.Compose([
+        transforms.Resize(256), 
+        transforms.CenterCrop(224), 
+        transforms.ToTensor()
+    ])
+    
     dataset = datasets.ImageFolder(args.data_dir, transform=transform)
-    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, num_workers=2)
+    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, num_workers=4)
 
     total, success = 0, 0
-    pbar = tqdm(loader, total=min(len(loader), args.max_samples // args.batch_size))
-    for images, labels in pbar:
+    # max_samples 제한 적용
+    num_batches = min(len(loader), (args.max_samples // args.batch_size) + 1)
+    
+    pbar = tqdm(loader, total=num_batches, desc=f"Running {args.fusion_strategy}")
+    
+    for i, (images, labels) in enumerate(pbar):
         if total >= args.max_samples: break
+        
         images, labels = images.to(DEVICE), labels.to(DEVICE)
         
+        # Attack Execution
         if fusion:
+            # Fusion 객체를 쓰는 공격들은 run() 또는 forward() 호출
+            # BaseAttack 구조상 run()이 forward()를 호출하도록 되어 있음
             adv_images = attacker.run(images, labels)
         else:
-            adv_images = attacker.forward(images, labels) # Standalone
+            # Standalone 공격들
+            adv_images = attacker.forward(images, labels) 
         
+        # Evaluation
         with torch.no_grad():
             preds = victim_model(adv_images).argmax(dim=1)
             success += (preds != labels).sum().item()
             total += labels.size(0)
+            
         pbar.set_description(f"ASR: {100*success/total:.2f}%")
 
-    # Save
-    save_base = f"logs/{args.model_type}_results"
+    # Save Results
+    save_base = args.save_dir
     os.makedirs(os.path.join(save_base, args.victim), exist_ok=True)
-    res = {'victim': args.victim, 'attack': args.attack_method, 'fusion': args.fusion_strategy, 
-           'model_type': args.model_type, 'asr': 100*success/total}
-    with open(os.path.join(save_base, args.victim, f"{args.attack_method}_{args.fusion_strategy}.json"), 'w') as f:
+    
+    res = {
+        'victim': args.victim, 
+        'attack': args.attack_method, 
+        'fusion': args.fusion_strategy, 
+        'model_type': args.model_type, 
+        'asr': 100*success/total
+    }
+    
+    filename = f"{args.attack_method}_{args.fusion_strategy}.json"
+    with open(os.path.join(save_base, args.victim, filename), 'w') as f:
         json.dump(res, f, indent=4)
-    print(f"✅ Saved: {res['asr']:.2f}%")
+        
+    print(f"✅ Experiment Done. ASR: {res['asr']:.2f}% (Saved to {filename})")
 
 if __name__ == "__main__":
     main()
