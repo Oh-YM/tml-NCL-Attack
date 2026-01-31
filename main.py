@@ -47,7 +47,7 @@ def get_args():
     parser.add_argument('--victim', type=str, required=True)
     parser.add_argument('--attack_method', type=str, required=True) # e.g. DI-MI-FGSM
     parser.add_argument('--fusion_strategy', type=str, default='SimpleAvg') # e.g. SMER, G-CRA, NAMEA
-    parser.add_argument('--model_type', type=str, default='ncl', choices=['ncl', 'standard'])
+    parser.add_argument('--model_type', type=str, default='ncl',choices=['ncl', 'standard', 'ncl_soft_sign'])
     parser.add_argument('--batch_size', type=int, default=16)
     parser.add_argument('--max_samples', type=int, default=1000)
     parser.add_argument('--save_dir', type=str, default='logs/ncl_results')
@@ -58,7 +58,6 @@ def load_source_models(model_type):
     print(f">>> Loading Source Models ({model_type})...")
     models = []
     
-    # 학습 코드와 동일한 모델명 매핑
     configs = [
         ('ResNet-18', 'resnet18.a1_in1k'), 
         ('Inception-v3', 'inception_v3.tv_in1k'),
@@ -66,31 +65,35 @@ def load_source_models(model_type):
         ('DeiT-Tiny', 'deit_tiny_patch16_224.fb_in1k')
     ]
     
-    # 체크포인트 경로
-    base_path = "checkpoints/imagenet/ncl"
-    
+    # 모델 타입에 따른 경로 및 설정
+    if model_type == 'ncl':
+        base_path = "checkpoints/imagenet/ncl"
+        pretrained = False
+    elif model_type == 'ncl_soft_sign':  # [NEW] Soft-Sign NCL 경로 추가
+        base_path = "checkpoints/imagenet/ncl_soft_sign"
+        pretrained = False
+    else: # standard
+        base_path = ""
+        pretrained = True
+
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     for key, timm_name in configs:
-        if model_type == 'ncl':
+        if not pretrained: # NCL or NCL_Soft_Sign
             pth_path = os.path.join(base_path, f"{key}_ncl.pth")
             
-            # 구조 생성 (Pretrained=False)
+            # 1. 뼈대 생성
             net = timm.create_model(timm_name, pretrained=False, num_classes=1000)
-            
-            # Wrapper 씌우기
             net = NormalizationWrapper(net)
             
-            # 가중치 로드
+            # 2. 가중치 로드
             if os.path.exists(pth_path):
-                # net.model에 로드하는 것이 핵심 (Wrapper 내부의 진짜 모델)
                 net.model.load_state_dict(torch.load(pth_path, map_location='cpu'))
-                print(f"    ✅ Loaded NCL: {key}")
+                print(f"    ✅ Loaded {model_type.upper()}: {key}")
             else:
-                raise FileNotFoundError(f"❌ Checkpoint not found: {pth_path}\n   -> Run 'train_ncl_grad_multi_gpu.py' first.")
-                
+                raise FileNotFoundError(f"❌ Checkpoint not found: {pth_path}")
         else:
-            # Standard 모델 (ImageNet Pretrained)
+            # Standard
             net = timm.create_model(timm_name, pretrained=True, num_classes=1000)
             net = NormalizationWrapper(net)
             print(f"    ✅ Loaded Standard: {key}")
