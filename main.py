@@ -67,10 +67,16 @@ def load_source_models(model_type):
     
     # 모델 타입에 따른 경로 및 설정
     if model_type == 'ncl':
-        base_path = "checkpoints/imagenet/ncl"
+        base_path = "checkpoints/imagenet/ncl" # (Soft+Capacity)
         pretrained = False
-    elif model_type == 'ncl_soft_sign':  # [NEW] Soft-Sign NCL 경로 추가
+    elif model_type == 'ncl_soft_sign':
         base_path = "checkpoints/imagenet/ncl_soft_sign"
+        pretrained = False
+    elif model_type == 'ncl_shield':
+        base_path = "checkpoints/imagenet/ncl_shield_only"
+        pretrained = False
+    elif model_type == 'ncl_capacity':
+        base_path = "checkpoints/imagenet/ncl_capacity_only"
         pretrained = False
     else: # standard
         base_path = ""
