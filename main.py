@@ -47,7 +47,7 @@ def get_args():
     parser.add_argument('--victim', type=str, required=True)
     parser.add_argument('--attack_method', type=str, required=True) # e.g. DI-MI-FGSM
     parser.add_argument('--fusion_strategy', type=str, default='SimpleAvg') # e.g. SMER, G-CRA, NAMEA
-    parser.add_argument('--model_type', type=str, default='ncl',choices=['ncl', 'standard', 'ncl_soft_sign'])
+    parser.add_argument('--model_type', type=str, default='ncl', choices=['ncl', 'standard', 'ncl_soft_sign', 'ncl_shield', 'ncl_capacity'])
     parser.add_argument('--batch_size', type=int, default=16)
     parser.add_argument('--max_samples', type=int, default=1000)
     parser.add_argument('--save_dir', type=str, default='logs/ncl_results')
