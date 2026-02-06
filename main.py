@@ -47,14 +47,15 @@ def get_args():
     parser.add_argument('--victim', type=str, required=True)
     parser.add_argument('--attack_method', type=str, required=True) # e.g. DI-MI-FGSM
     parser.add_argument('--fusion_strategy', type=str, default='SimpleAvg') # e.g. SMER, G-CRA, NAMEA
-    parser.add_argument('--model_type', type=str, default='ncl', choices=['ncl', 'standard', 'ncl_soft_sign', 'ncl_shield', 'ncl_capacity'])
+    parser.add_argument('--model_type', type=str, default='ncl', choices=['ncl', 'standard', 'ncl_soft_sign', 'ncl_shield', 'ncl_capacity', 'tuning'])
     parser.add_argument('--batch_size', type=int, default=16)
     parser.add_argument('--max_samples', type=int, default=1000)
     parser.add_argument('--save_dir', type=str, default='logs/ncl_results')
     parser.add_argument('--data_dir', type=str, default="./data/imagenet/val")
+    parser.add_argument('--checkpoint_dir', type=str, default=None, help='Path to custom checkpoint folder')
     return parser.parse_args()
 
-def load_source_models(model_type):
+def load_source_models(model_type, checkpoint_dir=None):
     print(f">>> Loading Source Models ({model_type})...")
     models = []
     
@@ -66,8 +67,13 @@ def load_source_models(model_type):
     ]
     
     # 모델 타입에 따른 경로 및 설정
-    if model_type == 'ncl':
-        base_path = "checkpoints/imagenet/ncl" # (Soft+Capacity)
+    if model_type == 'tuning':
+        if checkpoint_dir is None:
+            raise ValueError("For 'tuning' model_type, --checkpoint_dir must be provided.")
+        base_path = checkpoint_dir
+        pretrained = False
+    elif model_type == 'ncl':
+        base_path = "checkpoints/imagenet/ncl"
         pretrained = False
     elif model_type == 'ncl_soft_sign':
         base_path = "checkpoints/imagenet/ncl_soft_sign"
@@ -114,7 +120,7 @@ def main():
     args = get_args()
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu_id
     
-    source_models = load_source_models(args.model_type)
+    source_models = load_source_models(args.model_type, args.checkpoint_dir)
     
     # Victim Load
     victim_map = {
