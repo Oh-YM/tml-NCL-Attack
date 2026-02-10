@@ -3,7 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 class DI_Transform(nn.Module):
-    def __init__(self, p=0.5, resize_rate=1.1, diversity_prob=0.5):
+    def __init__(self, p=0.5, resize_rate=1.1):
         super().__init__()
         self.p = p  # 이 값이 0.0이면 DI가 작동하지 않음
         self.resize_rate = resize_rate

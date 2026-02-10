@@ -17,7 +17,7 @@ from attacks.dmifgsm import DMIFGSM
 from attacks.svre import SVRE
 from attacks.smer import SMER
 from attacks.mi_cwa import MICWA
-from attacks.namea import NAMEA  # [New] NAMEA 추가
+from attacks.namea import NAMEA 
 
 # Import Fusions
 from fusion.simple_avg import SimpleAvg
@@ -26,7 +26,7 @@ from fusion.gcra import GCRA
 
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 EPS = 8/255
-ALPHA = 2/255
+ALPHA = 0.8/255
 STEPS = 10
 
 # --- Normalization Wrapper ---
@@ -124,10 +124,26 @@ def main():
     
     # Victim Load
     victim_map = {
-        'ResNet-152': 'resnet152', 
-        'DenseNet-201': 'densenet201', 
-        'ViT-B': 'vit_base_patch16_224', 
-        'Swin-B': 'swin_base_patch4_window7_224'
+        # --- 4.1 ViTs & Hybrids ---
+        'ViT-B': 'vit_base_patch16_224',
+        'PiT-B': 'pit_b_224',
+        'CaiT-S': 'cait_s24_224',
+        'ViS': 'visformer_small',
+        'DeiT-B': 'deit_base_patch16_224',
+        'TNT-S': 'tnt_s_patch16_224',
+        'LeViT': 'levit_256',
+        'ConV': 'convit_base',
+        'Swin-B': 'swin_base_patch4_window7_224',
+
+        # --- 4.2 CNNs ---
+        'RN50': 'resnet50',
+        'RN152': 'resnet152',
+        'DN201': 'densenet201',
+        'DN169': 'densenet169',
+        'VGG16': 'vgg16',
+        'VGG19': 'vgg19',
+        'WRN101': 'wide_resnet101_2',
+        'BiT50': 'resnetv2_50x1_bit'
     }
     # Victim은 항상 Pretrained Standard 모델 사용
     victim_name = victim_map.get(args.victim, args.victim)
@@ -203,8 +219,31 @@ def main():
         transforms.ToTensor()
     ])
     
-    dataset = datasets.ImageFolder(args.data_dir, transform=transform)
-    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, num_workers=4)
+    # [수정 후: Class-Balanced Sampling (One per Class)]
+    full_dataset = datasets.ImageFolder(args.data_dir, transform=transform)
+    
+    # 클래스별 첫 번째 이미지의 인덱스 추출
+    targets = torch.tensor(full_dataset.targets)
+    class_indices = []
+    
+    print(">>> Selecting 1 image per class (Class-Balanced)...")
+    for c in range(1000): # ImageNet 1000 Classes
+        # 해당 클래스(c)를 가진 이미지들의 인덱스를 찾음
+        indices = (targets == c).nonzero(as_tuple=True)[0]
+        if len(indices) > 0:
+            # 첫 번째 이미지 선택 (실험 재현성을 위해 항상 첫 번째)
+            class_indices.append(indices[0].item())
+        else:
+            print(f"Warning: Class {c} not found in dataset.")
+
+    # 추출한 1000개의 인덱스로 Subset 생성
+    subset_dataset = torch.utils.data.Subset(full_dataset, class_indices)
+    
+    # Shuffle=False로 설정하여 순서 고정
+    loader = DataLoader(subset_dataset, batch_size=args.batch_size, shuffle=False, num_workers=4)
+    
+    # 전체 샘플 수 업데이트 (무조건 1000개)
+    args.max_samples = 1000
 
     total, success = 0, 0
     # max_samples 제한 적용
