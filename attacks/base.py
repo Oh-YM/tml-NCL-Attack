@@ -3,35 +3,50 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 class DI_Transform(nn.Module):
-    def __init__(self, p=0.5, resize_rate=1.1):
+    """
+    Standard Input Diversity (DI) Transformation
+    - Resize to random size in [min_size, input_size]
+    - Pad back to input_size with random offset
+    """
+    def __init__(self, p=0.5, resize_rate=0.9):
         super().__init__()
-        self.p = p  # 이 값이 0.0이면 DI가 작동하지 않음
-        self.resize_rate = resize_rate
+        self.p = p
+        self.resize_rate = resize_rate # 보통 0.9 (1.0 ~ 0.9 사이로 리사이즈)
 
     def forward(self, x):
-        # 확률 체크: p가 0이거나 랜덤값이 p보다 크면 원본 반환
-        if self.p == 0.0 or torch.rand(1).item() > self.p: 
+        # DI 확률 체크 (p=0.0이면 원본 반환)
+        if self.p == 0.0 or torch.rand(1).item() > self.p:
+            return x
+
+        B, C, H, W = x.shape
+        
+        # 1. 랜덤 사이즈 결정 (0.9*W ~ W 사이)
+        # 예: 224일 경우 [201, 224] 사이의 랜덤 크기
+        min_size = int(W * self.resize_rate)
+        rnd = torch.randint(min_size, W + 1, (1,)).item()
+        
+        # 2. 이미지가 이미 rnd 크기라면 패딩 불필요 (드문 경우)
+        if rnd == W:
             return x
             
-        h, w = x.shape[-2], x.shape[-1]
-        img_resize = int(h * self.resize_rate)
-        
-        rnd = torch.randint(h, img_resize, (1,)).item()
-        
-        # Resize
+        # 3. Resize (축소)
+        # align_corners=False가 표준입니다.
         resized_x = F.interpolate(x, size=(rnd, rnd), mode='bilinear', align_corners=False)
         
-        # Padding
-        h_rem = img_resize - rnd
-        w_rem = img_resize - rnd
-        pad_top = torch.randint(0, h_rem, (1,)).item()
-        pad_bottom = h_rem - pad_top
-        pad_left = torch.randint(0, w_rem, (1,)).item()
+        # 4. Padding (다시 W로 복구)
+        # 남은 공간(W - rnd)을 상하좌우 랜덤하게 배분
+        h_rem = H - rnd
+        w_rem = W - rnd
+        
+        pad_left = torch.randint(0, w_rem + 1, (1,)).item()
         pad_right = w_rem - pad_left
+        pad_top = torch.randint(0, h_rem + 1, (1,)).item()
+        pad_bottom = h_rem - pad_top
         
-        padded = F.pad(resized_x, (pad_left, pad_right, pad_top, pad_bottom))
+        # F.pad 순서: (left, right, top, bottom)
+        padded = F.pad(resized_x, (pad_left, pad_right, pad_top, pad_bottom), value=0.0)
         
-        return F.interpolate(padded, size=(h, w), mode='bilinear', align_corners=False)
+        return padded
 
 class AttackBase:
     # prob 인자 유지 (DI 제어용)

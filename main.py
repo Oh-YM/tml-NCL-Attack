@@ -256,14 +256,49 @@ def main():
         
         images, labels = images.to(DEVICE), labels.to(DEVICE)
         
-        # Attack Execution
-        if fusion:
-            # Fusion 객체를 쓰는 공격들은 run() 또는 forward() 호출
-            # BaseAttack 구조상 run()이 forward()를 호출하도록 되어 있음
-            adv_images = attacker.run(images, labels)
+        # [수정 후 코드: 저장 및 로드 로직 추가]
+        # 1. 저장 경로 설정 (공격 방법 + 소스 모델에 따라 폴더 구분)
+        # 예: ./adv_images/Hybrid_B/NAMEA/
+        ckpt_name = args.checkpoint_dir.split('/')[-1] if args.checkpoint_dir else "standard_pretrained"
+        if args.checkpoint_dir:
+            ckpt_name = args.checkpoint_dir.split('/')[-1]
         else:
-            # Standalone 공격들
-            adv_images = attacker.forward(images, labels) 
+            # Standard 모델이나 체크포인트 경로가 없을 경우
+            ckpt_name = f"standard_{args.model_type}"
+        adv_save_dir = os.path.join("adv_images", ckpt_name, args.attack_method, args.fusion_strategy)
+
+        os.makedirs(adv_save_dir, exist_ok=True)
+    
+        # 배치 내의 각 이미지에 대해 개별 처리 (또는 배치 단위 저장)
+        adv_images = images.clone() # 초기화
+
+        # 2. 파일 존재 여부 확인 (첫 번째 이미지만 체크해서 판단)
+        first_img_path = os.path.join(adv_save_dir, f"batch_{i}_img_0.png")
+
+        if os.path.exists(first_img_path):
+            # A. 이미지가 있으면 로드 (Generation Skip)
+            # 로딩 로직 (PNG -> Tensor [0, 1])
+            loaded_batch = []
+            for j in range(images.size(0)):
+                img_path = os.path.join(adv_save_dir, f"batch_{i}_img_{j}.png")
+                # torchvision.io.read_image는 [0, 255] uint8 반환 -> float -> [0, 1]
+                from torchvision.io import read_image
+                img = read_image(img_path).float() / 255.0
+                loaded_batch.append(img)
+            adv_images = torch.stack(loaded_batch).to(DEVICE)
+        
+        else:
+            # B. 이미지가 없으면 공격 수행 (Generation)
+            if fusion:
+                adv_images = attacker.run(images, labels)
+            else:
+                adv_images = attacker.forward(images, labels)
+            
+            # C. 결과 저장 (Tensor [0, 1] -> PNG [0, 255])
+            from torchvision.utils import save_image
+            for j in range(adv_images.size(0)):
+                save_path = os.path.join(adv_save_dir, f"batch_{i}_img_{j}.png")
+                save_image(adv_images[j], save_path) 
         
         # Evaluation
         with torch.no_grad():
