@@ -7,8 +7,18 @@ def reshape_swin_transform(tensor, height=7, width=7):
     result = result.transpose(2, 3).transpose(1, 2)
     return result
 
-def reshape_vit_transform(tensor, height=14, width=14):
-    result = tensor[:, 1:, :].reshape(tensor.size(0), height, width, tensor.size(2))
+def reshape_vit_transform(tensor, height=14, width=14): # Deit은 토큰이 2개라 그거 수정.
+    # 토큰 개수에 따라 자동으로 처리 (ViT=1개 제거, DeiT=2개 제거)
+    seq_len = tensor.size(1)
+    num_patches = height * width
+    
+    # 남겨야 할 패치 수(196)와 현재 길이의 차이를 계산해서 앞부분 제거
+    if seq_len > num_patches:
+        tokens_to_remove = seq_len - num_patches
+        result = tensor[:, tokens_to_remove:, :].reshape(tensor.size(0), height, width, tensor.size(2))
+    else:
+        result = tensor.reshape(tensor.size(0), height, width, tensor.size(2))
+        
     result = result.transpose(2, 3).transpose(1, 2)
     return result
 
@@ -67,5 +77,5 @@ def get_att_mask(x, y, model, threshold, model_name):
         return attention
     except Exception as e:
         # 에러 발생 시 마스크 없이 진행 (Fallback)
-        # print(f"Attention Mask Error: {e}")
+        print(f"Attention Mask Error: {e}")
         return torch.ones_like(x)
