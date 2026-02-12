@@ -9,6 +9,7 @@ data/
 *.tar.gz
 *.zip
 adv_images/
+adv_images_old_version/
 
 # Python cache
 __pycache__/
