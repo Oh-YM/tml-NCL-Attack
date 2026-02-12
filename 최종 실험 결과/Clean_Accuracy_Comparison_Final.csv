@@ -1,0 +1,6 @@
+Method,ResNet-18,Inception-v3,ViT-Tiny,DeiT-Tiny,Average
+Standard,70.30%,69.40%,74.80%,70.10%,71.15%
+Hybrid (Margin+Shield),68.20%,67.20%,65.60%,65.30%,66.58%
+Margin Only,70.40%,65.00%,65.80%,64.90%,66.53%
+Soft Shield Only,70.40%,66.40%,64.60%,63.90%,66.33%
+Gaussian NCL,69.50%,65.80%,66.10%,65.50%,66.72%

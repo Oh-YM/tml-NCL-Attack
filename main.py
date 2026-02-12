@@ -41,6 +41,17 @@ class NormalizationWrapper(nn.Module):
         # [0, 1] 입력 -> Normalize -> Model Forward
         return self.model((x - self.mean) / self.std)
 
+class ViTNormalizationWrapper(nn.Module):
+    def __init__(self, model):
+        super(ViTNormalizationWrapper, self).__init__()
+        self.model = model
+        # AugReg ViT 전용 Normalization (Mean=0.5, Std=0.5)
+        self.register_buffer('mean', torch.tensor([0.5, 0.5, 0.5]).view(1, 3, 1, 1))
+        self.register_buffer('std', torch.tensor([0.5, 0.5, 0.5]).view(1, 3, 1, 1))
+
+    def forward(self, x):
+        return self.model((x - self.mean) / self.std)
+
 def get_args():
     parser = argparse.ArgumentParser()
     parser.add_argument('--gpu_id', type=str, default='0')
@@ -66,7 +77,7 @@ def load_source_models(model_type, checkpoint_dir=None):
         ('DeiT-Tiny', 'deit_tiny_patch16_224.fb_in1k')
     ]
     
-    # 모델 타입에 따른 경로 및 설정
+    # 1. 모델 타입에 따른 기본 경로 및 설정
     if model_type == 'tuning':
         if checkpoint_dir is None:
             raise ValueError("For 'tuning' model_type, --checkpoint_dir must be provided.")
@@ -91,26 +102,43 @@ def load_source_models(model_type, checkpoint_dir=None):
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     for key, timm_name in configs:
-        if not pretrained: # NCL or NCL_Soft_Sign
+        # [CASE 1] NCL / Tuning Mode (Checkpoint Load)
+        if not pretrained:
             pth_path = os.path.join(base_path, f"{key}_ncl.pth")
             
-            # 1. 뼈대 생성
+            # (1) 뼈대 생성
             net = timm.create_model(timm_name, pretrained=False, num_classes=1000)
             net = NormalizationWrapper(net)
             
-            # 2. 가중치 로드
+            # (2) 가중치 로드
             if os.path.exists(pth_path):
+                # Wrapper.model에 로드
                 net.model.load_state_dict(torch.load(pth_path, map_location='cpu'))
                 print(f"    ✅ Loaded {model_type.upper()}: {key}")
             else:
                 raise FileNotFoundError(f"❌ Checkpoint not found: {pth_path}")
-        else:
-            # Standard
-            net = timm.create_model(timm_name, pretrained=True, num_classes=1000)
-            net = NormalizationWrapper(net)
-            print(f"    ✅ Loaded Standard: {key}")
+                
+            net.to(device).eval()
 
-        net.to(device).eval()
+        # [CASE 2] Standard Mode (Pretrained Load)
+        else:
+            # === [핵심 수정] ViT-Tiny Standard일 때만 모델/Norm 교체 ===
+            if key == 'ViT-Tiny':
+                real_name = 'vit_tiny_patch16_224.augreg_in21k_ft_in1k'
+                net = timm.create_model(real_name, pretrained=True, num_classes=1000)
+                
+                # ViT 전용 Normalization (0.5, 0.5, 0.5)
+                # (상단에 ViTNormalizationWrapper 클래스가 정의되어 있어야 합니다)
+                net = ViTNormalizationWrapper(net).to(device).eval()
+                print(f"    ✅ Loaded Standard (Fixed): {key} ({real_name})")
+            
+            else:
+                # 나머지 모델 (기존 로직 유지)
+                net = timm.create_model(timm_name, pretrained=True, num_classes=1000)
+                # 일반 Normalization (0.485...)
+                net = NormalizationWrapper(net).to(device).eval()
+                print(f"    ✅ Loaded Standard: {key}")
+
         models.append(net)
         
     return models

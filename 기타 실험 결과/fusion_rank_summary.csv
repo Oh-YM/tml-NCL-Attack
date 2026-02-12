@@ -1,0 +1,6 @@
+Rank,Fusion Strategy,Global Mean ASR,Hard (DI-MI) ASR
+1,SMER,75.58%,87.85%
+2,NAMEA,71.63%,82.59%
+3,SVRE,63.57%,80.75%
+4,SimpleAvg,60.15%,72.52%
+5,AdaEA,59.03%,67.06%
