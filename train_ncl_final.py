@@ -15,8 +15,8 @@ def get_args():
     parser.add_argument('--gpu_id', type=str, default='0')
     parser.add_argument('--lambda_ncl', type=float, default=0.5)
     parser.add_argument('--batch_size', type=int, default=32)
-    parser.add_argument('--epochs', type=int, default=5) 
-    parser.add_argument('--lr', type=float, default=1e-5)
+    parser.add_argument('--epochs', type=int, default=3) # [검증] train_ncl_hybrid.py와 동일 (3 Epochs)
+    parser.add_argument('--lr', type=float, default=1e-4) # [검증] AdamW LR 1e-4
     parser.add_argument('--save_dir', type=str, required=True)
     
     # Method Selection
@@ -30,6 +30,7 @@ def get_args():
     return parser.parse_args()
 
 # --- Normalization Wrappers ---
+# (ViT-Tiny의 0.5 Norm 적용을 위해 Wrapper 유지)
 class NormalizationWrapper(nn.Module):
     def __init__(self, model):
         super(NormalizationWrapper, self).__init__()
@@ -50,7 +51,7 @@ class ViTNormalizationWrapper(nn.Module):
     def forward(self, x):
         return self.model((x - self.mean) / self.std)
 
-# --- Loss Function ---
+# --- Loss Function (Logic Matched with train_ncl_hybrid.py) ---
 def calc_loss(grads, method, sigma, tau, device):
     if isinstance(grads, list):
         grads = torch.stack(grads) # [M, B, D]
@@ -66,31 +67,35 @@ def calc_loss(grads, method, sigma, tau, device):
         
         sim_matrix = torch.mm(g_norm, g_norm.t()) 
         
-        mask = torch.eye(num_models, device=device).bool()
-        sim_matrix.masked_fill_(mask, 0)
+        # Mask diagonal
+        mask = 1.0 - torch.eye(num_models, device=device)
+        sim_masked = sim_matrix * mask
         
         if method == 'hybrid':
-            loss_shield = torch.exp((sim_matrix - 1) ** 2 / (2 * sigma ** 2))
-            loss_margin = F.relu(sim_matrix - tau)
-            total_shield = loss_shield.sum() - num_models 
-            total_margin = loss_margin.sum()
-            loss_val = (total_shield + total_margin) / (num_models * (num_models - 1))
-            loss_sum += loss_val
+            # [검증] train_ncl_hybrid.py 로직 100% 일치
+            # 1. Margin
+            margin_term = F.relu(sim_masked - tau)
+            # 2. Shield (1 - exp(...))
+            shield_weight = 1.0 - torch.exp(-((1.0 - sim_matrix)**2) / (sigma**2))
+            
+            # 3. Multiplication (곱셈 결합)
+            current_loss = margin_term * shield_weight
+            loss_sum += current_loss.sum() / (num_models * (num_models - 1))
             
         elif method == 'margin':
-            loss_margin = F.relu(sim_matrix - tau)
+            loss_margin = F.relu(sim_masked - tau)
             loss_val = loss_margin.sum() / (num_models * (num_models - 1))
             loss_sum += loss_val
             
         elif method == 'soft_shield':
-            loss_shield = torch.exp((sim_matrix - 1) ** 2 / (2 * sigma ** 2))
-            total_shield = loss_shield.sum() - num_models
-            loss_val = total_shield / (num_models * (num_models - 1))
-            loss_sum += loss_val
+            shield = 1.0 - torch.exp(-((1.0 - sim_matrix)**2) / (sigma**2))
+            current_loss = sim_masked * shield
+            loss_sum += current_loss.sum() / (num_models * (num_models - 1))
             
         elif method == 'gaussian':
+            # Gaussian NCL (v2 Logic: Center=0.5)
             k = sigma 
-            loss_gauss = 1 - torch.exp(-k * (sim_matrix ** 2))
+            loss_gauss = torch.exp(-k * ((sim_matrix - 0.5) ** 2))
             loss_val = loss_gauss.sum() / (num_models * (num_models - 1))
             loss_sum += loss_val
 
@@ -128,28 +133,27 @@ def main():
         models.append(model)
         model_keys.append(key)
         
-    # 2. Data Loader (Full ImageNet Training Set)
-    # [수정] Train 데이터셋 전체 사용
-    print(">>> Loading Full ImageNet Training Set...")
+    # 2. Data Loader (Full ImageNet + Augmentation)
+    print(">>> Loading Full ImageNet Training Set (with Augmentation)...")
+    
+    # [검증] train_ncl_hybrid.py와 동일한 Augmentation
     transform = transforms.Compose([
-        transforms.Resize(256),
-        transforms.CenterCrop(224),
+        transforms.RandomResizedCrop(224),
+        transforms.RandomHorizontalFlip(),
         transforms.ToTensor()
+        # Normalize는 Wrapper에서 처리하므로 여기서는 제외 (값의 범위는 [0, 1]로 유지)
     ])
     
-    # 전체 데이터셋 로드
     train_dataset = datasets.ImageFolder('./data/imagenet/train', transform=transform)
-    
-    # 전체 로더 생성 (shuffle=True)
-    # 병렬 실행 시 CPU 부하를 고려하여 num_workers는 8로 설정 (시스템 사양에 따라 조절 가능)
+    # [검증] num_workers=8, pin_memory=True 동일
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, 
                               num_workers=8, pin_memory=True)
     
     print(f"    Total Images: {len(train_dataset)}")
-    print(f"    Steps per Epoch: {len(train_loader)}")
 
-    # 3. Training
-    optimizers = [optim.Adam(m.parameters(), lr=args.lr) for m in models]
+    # 3. Training Setup
+    # [검증] AdamW, LR=1e-4, Weight Decay=1e-4 동일
+    optimizers = [optim.AdamW(m.parameters(), lr=args.lr, weight_decay=1e-4) for m in models]
     criterion_ce = nn.CrossEntropyLoss()
     
     print(f"\n>>> Start Training ({args.epochs} Epochs, Lambda: {args.lambda_ncl})...")
@@ -190,9 +194,8 @@ def main():
             
             pbar.set_postfix({'CE': f"{ce_loss.item():.2f}", 'NCL': f"{ncl_loss.item():.4f}"})
             
-    # 4. Save Checkpoints
+    # 4. Save
     os.makedirs(args.save_dir, exist_ok=True)
-    
     for i, model in enumerate(models):
         key = model_keys[i]
         fname = f"{key}_{args.method}_ncl.pth"
