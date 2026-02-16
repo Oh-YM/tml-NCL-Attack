@@ -27,7 +27,6 @@ from fusion.gcra import GCRA
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 EPS = 8/255
 ALPHA = 0.8/255
-STEPS = 10
 
 # --- Normalization Wrappers ---
 class NormalizationWrapper(nn.Module):
@@ -152,15 +151,27 @@ def main():
     if 'DI' in args.attack_method: di_prob = 0.5
     else: di_prob = 0.0
     if 'I-FGSM' in args.attack_method and 'MI' not in args.attack_method: decay = 0.0
-    else: decay = 1.0
-    kwargs = {'eps': EPS, 'alpha': ALPHA, 'steps': STEPS, 'decay': decay, 'prob': di_prob}
+    else: decay = 1.0 # decay(mu) = 1.0 from paper
+
+    # [수정됨] Fair Comparison (Total Steps = 160)
+    # 기존 STEPS(10)를 160으로 하드코딩 교체, ALPHA는 0.8/255 사용
+    kwargs = {'eps': EPS, 'alpha': ALPHA, 'steps': 160, 'decay': decay, 'prob': di_prob}
 
     attacker = None
     if args.fusion_strategy in ['SMER', 'SVRE', 'CWA', 'NAMEA']:
-        if args.fusion_strategy == 'SMER': attacker = SMER(source_models, **kwargs)
-        elif args.fusion_strategy == 'SVRE': attacker = SVRE(source_models, **kwargs)
-        elif args.fusion_strategy == 'CWA': attacker = MICWA(source_models, **kwargs)
-        elif args.fusion_strategy == 'NAMEA': attacker = NAMEA(source_models, **kwargs)
+        if args.fusion_strategy == 'SMER': 
+            attacker = SMER(source_models, **kwargs)
+        elif args.fusion_strategy == 'SVRE': 
+            attacker = SVRE(source_models, **kwargs)
+        elif args.fusion_strategy == 'CWA': 
+            attacker = MICWA(source_models, **kwargs)
+        elif args.fusion_strategy == 'NAMEA': 
+            # NAMEA는 steps 파라미터 대신 T와 K 파라미터를 사용 (T*K = 10*16 = 160)
+            # NAMEA 클래스가 받는 인자명(T, K)을 맞춰주기 위해 kwargs에서 steps 제거하고 명시적 전달
+            namea_kwargs = {k: v for k, v in kwargs.items() if k != 'steps'}
+            namea_kwargs['T'] = 10
+            namea_kwargs['K'] = 16
+            attacker = NAMEA(source_models, **namea_kwargs)
     else: 
         if args.fusion_strategy == 'AdaEA': fusion = AdaEAFusion(beta=10.0)
         elif args.fusion_strategy == 'G-CRA': fusion = GCRA(source_models, DEVICE)
