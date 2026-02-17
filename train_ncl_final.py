@@ -109,11 +109,17 @@ def main():
     
     # 1. Load Models
     print(f">>> Loading Source Models (Method: {args.method})...")
+    # configs = [
+    #     ('ResNet-18', 'resnet18.a1_in1k'), 
+    #     ('Inception-v3', 'inception_v3.tv_in1k'),
+    #     ('ViT-Tiny', 'vit_tiny_patch16_224.augreg_in21k_ft_in1k'), 
+    #     ('DeiT-Tiny', 'deit_tiny_patch16_224.fb_in1k')
+    # ]
     configs = [
-        ('ResNet-18', 'resnet18.a1_in1k'), 
-        ('Inception-v3', 'inception_v3.tv_in1k'),
-        ('ViT-Tiny', 'vit_tiny_patch16_224.augreg_in21k_ft_in1k'), 
-        ('DeiT-Tiny', 'deit_tiny_patch16_224.fb_in1k')
+        ('ResNet-18', 'resnet18'),         
+        ('Inception-v3', 'inception_v3'),  
+        ('ViT-Tiny', 'vit_tiny_patch16_224'), 
+        ('DeiT-Tiny', 'deit_tiny_patch16_224') 
     ]
     
     models = []

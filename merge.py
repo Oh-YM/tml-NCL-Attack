@@ -6,7 +6,8 @@ import glob
 # ==========================================================
 #  [설정] 모델 및 공격 순서 정의
 # ==========================================================
-LOG_ROOT = "logs/final_results"
+#LOG_ROOT = "logs/final_results"
+LOG_ROOT = "logs/final_results_fair"
 OUTPUT_DIR = "paper_tables"
 
 # 1. Victim 모델 그룹 (ViT vs CNN)

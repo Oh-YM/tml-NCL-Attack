@@ -10,6 +10,8 @@ data/
 *.zip
 adv_images/
 adv_images_old_version/
+adv_images_10step_backup/
+adv_images_backup_1k strong 버전/
 
 # Python cache
 __pycache__/
