@@ -15,6 +15,7 @@ adv_images_backup_1k strong 버전/
 adv_images_160step/
 adv_images_10step_old/
 adv image 백업/
+wandb/
 
 # Python cache
 __pycache__/
