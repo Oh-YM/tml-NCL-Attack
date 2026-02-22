@@ -179,7 +179,8 @@ def main():
     num_batches = min(len(loader), (args.max_samples // args.batch_size) + 1)
     
     if args.checkpoint_dir:
-        ckpt_name = args.checkpoint_dir.rstrip('/').split('/')[-1]
+        parts = args.checkpoint_dir.rstrip('/').split('/')
+        ckpt_name = f"{parts[-2]}_{parts[-1]}"
     else:
         ckpt_name = "Standard_Pretrained"
 
