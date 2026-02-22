@@ -16,6 +16,7 @@ adv_images_160step/
 adv_images_10step_old/
 adv image 백업/
 wandb/
+experiments_results/
 
 # Python cache
 __pycache__/
