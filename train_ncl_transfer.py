@@ -56,42 +56,46 @@ class ViTNormalizationWrapper(nn.Module):
         return self.model((x - self.mean) / self.std)
 
 # --- Loss Function (Diversity 모니터링 추가) ---
-def calc_loss_and_sims(grads, method, sigma, tau, device):
-    if isinstance(grads, list):
-        grads = torch.stack(grads) # [M, B, D]
-    grads = grads.permute(1, 0, 2) # [B, M, D]
+def calc_loss_and_sims(grads_list, method, sigma, tau, device):
+    # grads_list: M개의 [B, 150528] (3*224*224) 텐서 리스트
+    grads = torch.stack(grads_list) # [M, B, D]
+    grads = grads.permute(1, 0, 2)  # [B, M, D]
     
-    batch_size = grads.size(0)
-    num_models = grads.size(1)
-    
+    B, M, D = grads.shape
     loss_sum = 0
-    batch_sims_list = [] # 히스토그램 로깅을 위한 유사도 저장
+    batch_sims_list = []
     
-    for b in range(batch_size):
-        g = grads[b] 
-        g_norm = F.normalize(g, p=2, dim=1) 
-        sim_matrix = torch.mm(g_norm, g_norm.t()) 
+    for b in range(B):
+        g = grads[b] # [M, D]
         
-        # 1. 히스토그램용 데이터 추출 (대각선 제외 M*(M-1)개의 Pairwise 유사도)
-        off_diag_mask = ~torch.eye(num_models, dtype=torch.bool, device=device)
-        sims = sim_matrix[off_diag_mask]
-        batch_sims_list.append(sims.detach().cpu())
+        # 1. 1D 벡터 L2 정규화 및 코사인 유사도 매트릭스 계산
+        g_norm = F.normalize(g, p=2, dim=1)
+        sim_matrix = torch.mm(g_norm, g_norm.t()) # [M, M]
         
-        # 2. Loss 계산용 마스킹
-        mask = 1.0 - torch.eye(num_models, device=device)
-        sim_masked = sim_matrix * mask
+        # 2. WandB 로깅용 데이터 (대각선 자기자신 제외)
+        off_diag_mask = ~torch.eye(M, dtype=torch.bool, device=device)
+        batch_sims_list.append(sim_matrix[off_diag_mask].detach().cpu())
         
-        if method == 'margin':
-            loss_margin = F.relu(sim_masked - tau)
-            loss_sum += loss_margin.sum() / (num_models * (num_models - 1))
+        # 3. Loss 계산용 마스킹
+        mask = 1.0 - torch.eye(M, device=device)
+        
+        # 4. Method별 NCL 페널티 부여
+        if method == 'gaussian':
+            # 목표 유사도 0.5 부근에서 페널티 최대화
+            loss_matrix = torch.exp(-sigma * (sim_matrix - 0.5)**2) * mask
+            loss_sum += loss_matrix.sum() / (M * (M - 1))
             
-        elif method == 'gaussian':
-            # Gaussian NCL (중심 0.5)
-            loss_gauss = torch.exp(-sigma * ((sim_matrix - 0.5) ** 2)) * mask
-            loss_sum += loss_gauss.sum() / (num_models * (num_models - 1))
-
-    avg_loss = loss_sum / batch_size
-    all_sims_tensor = torch.cat(batch_sims_list) # [B * M * (M-1)]
+        elif method == 'margin':
+            # tau 값보다 유사도가 크면 무조건 페널티 (음수 tau 완벽 지원)
+            loss_matrix = F.relu(sim_matrix - tau) * mask
+            loss_sum += loss_matrix.sum() / (M * (M - 1))
+            
+        elif method == 'soft_shield':
+            loss_matrix = torch.log(1 + torch.exp(sigma * (sim_matrix - tau))) * mask
+            loss_sum += loss_matrix.sum() / (M * (M - 1))
+            
+    avg_loss = loss_sum / B
+    all_sims_tensor = torch.cat(batch_sims_list)
     
     return avg_loss, all_sims_tensor
 

@@ -6,7 +6,8 @@ import glob
 # ==========================================================
 #  [설정] 모델 및 공격 순서 정의
 # ==========================================================
-LOG_ROOT = "logs/final_results_10step"
+# [수정됨] 우리가 방금 실험한 결과가 저장되는 실제 경로로 변경
+LOG_ROOT = "logs/final_results" 
 OUTPUT_DIR = "paper_tables"
 
 # 1. Victim 모델 그룹 (ViT vs CNN)
@@ -29,12 +30,12 @@ FUSION_MAP = {
 
 def main():
     if not os.path.exists(LOG_ROOT):
-        print(f"❌ Error: '{LOG_ROOT}' 폴더가 없습니다.")
+        print(f"❌ Error: '{LOG_ROOT}' 폴더가 없습니다. 실험이 완료되었는지 확인하세요.")
         return
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     
-    # [수정됨] '_logs'로 끝나는 껍데기 폴더는 무시하고, 진짜 결과 폴더만 순회합니다!
+    # '_logs'로 끝나는 껍데기 폴더는 무시하고, 진짜 결과 폴더만 순회
     subfolders = [f.path for f in os.scandir(LOG_ROOT) if f.is_dir() and not f.name.endswith('_logs')]
     
     print(f"🔍 Found {len(subfolders)} valid checkpoints. Generating tables...\n")
@@ -68,7 +69,7 @@ def main():
                 pass
 
         if not data_list:
-            print("   -> No data found.")
+            print("   -> No JSON data found. Skipping...")
             continue
 
         df = pd.DataFrame(data_list)
@@ -83,6 +84,9 @@ def main():
             pivot['CNN Avg'] = pivot[existing_cnns].mean(axis=1)
 
         final_cols = existing_vits + ['ViT Avg'] + existing_cnns + ['CNN Avg']
+        
+        # 없는 컬럼 방지 로직 (있는 것만 reindex)
+        final_cols = [col for col in final_cols if col in pivot.columns or col.endswith('Avg')]
         pivot = pivot.reindex(columns=final_cols)
 
         pivot = pivot.reset_index()
