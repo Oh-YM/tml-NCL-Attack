@@ -57,47 +57,30 @@ class ViTNormalizationWrapper(nn.Module):
 
 # --- Loss Function (Diversity 모니터링 추가) ---
 def calc_loss_and_sims(grads_list, method, sigma, tau, device):
-    # grads_list: M개의 [B, 150528] (3*224*224) 텐서 리스트
-    grads = torch.stack(grads_list) # [M, B, D]
-    grads = grads.permute(1, 0, 2)  # [B, M, D]
-    
+    # [B, M, D] 크기로 한 번에 스택 (for문 제거)
+    grads = torch.stack(grads_list, dim=1) 
     B, M, D = grads.shape
-    loss_sum = 0
-    batch_sims_list = []
     
-    for b in range(B):
-        g = grads[b] # [M, D]
-        
-        # 1. 1D 벡터 L2 정규화 및 코사인 유사도 매트릭스 계산
-        g_norm = F.normalize(g, p=2, dim=1)
-        sim_matrix = torch.mm(g_norm, g_norm.t()) # [M, M]
-        
-        # 2. WandB 로깅용 데이터 (대각선 자기자신 제외)
-        off_diag_mask = ~torch.eye(M, dtype=torch.bool, device=device)
-        batch_sims_list.append(sim_matrix[off_diag_mask].detach().cpu())
-        
-        # 3. Loss 계산용 마스킹
-        mask = 1.0 - torch.eye(M, device=device)
-        
-        # 4. Method별 NCL 페널티 부여
-        if method == 'gaussian':
-            # 목표 유사도 0.5 부근에서 페널티 최대화
-            loss_matrix = torch.exp(-sigma * (sim_matrix - 0.5)**2) * mask
-            loss_sum += loss_matrix.sum() / (M * (M - 1))
-            
-        elif method == 'margin':
-            # tau 값보다 유사도가 크면 무조건 페널티 (음수 tau 완벽 지원)
-            loss_matrix = F.relu(sim_matrix - tau) * mask
-            loss_sum += loss_matrix.sum() / (M * (M - 1))
-            
-        elif method == 'soft_shield':
-            loss_matrix = torch.log(1 + torch.exp(sigma * (sim_matrix - tau))) * mask
-            loss_sum += loss_matrix.sum() / (M * (M - 1))
-            
-    avg_loss = loss_sum / B
-    all_sims_tensor = torch.cat(batch_sims_list)
+    # 1. L2 정규화 및 코사인 유사도를 한 번의 행렬곱(BMM)으로 계산
+    g_norm = F.normalize(grads, p=2, dim=2)
+    sim_matrix = torch.bmm(g_norm, g_norm.transpose(1, 2)) 
     
-    return avg_loss, all_sims_tensor
+    # 2. 대각선 마스킹 (1.0 제외)
+    mask = 1.0 - torch.eye(M, device=device).unsqueeze(0) 
+    
+    # 3. Method별 NCL 페널티 계산
+    if method == 'gaussian':
+        loss_matrix = torch.exp(-sigma * (sim_matrix - 0.5)**2) * mask
+    elif method == 'margin':
+        loss_matrix = F.relu(sim_matrix - tau) * mask
+        
+    avg_loss = loss_matrix.sum() / (B * M * (M - 1))
+    
+    # 4. WandB 로깅용 데이터 추출
+    off_diag_mask = ~torch.eye(M, dtype=torch.bool, device=device)
+    batch_sims = sim_matrix[:, off_diag_mask].detach().cpu()
+    
+    return avg_loss, batch_sims
 
 def main():
     args = get_args()
@@ -125,11 +108,18 @@ def main():
     #     ('DeiT-Tiny', 'deit_tiny_distilled_patch16_224')    # CNN 지식 증류 (Distillation)
     # ]
     
+    # configs = [
+    #     ('ResNet-18', 'resnet18'),         
+    #     ('Inception-v3', 'inception_v3'),  
+    #     ('ViT-Tiny', 'vit_tiny_patch16_224'), 
+    #     ('DeiT-Tiny', 'deit_tiny_patch16_224') 
+    # ]
+
     configs = [
-        ('ResNet-18', 'resnet18'),         
-        ('Inception-v3', 'inception_v3'),  
-        ('ViT-Tiny', 'vit_tiny_patch16_224'), 
-        ('DeiT-Tiny', 'deit_tiny_patch16_224') 
+        ('ResNet-18_1', 'resnet18'),         
+        ('ResNet-18_2', 'resnet18'),  
+        ('ResNet-18_3', 'resnet18'), 
+        ('ResNet-18_4', 'resnet18') 
     ]
     
     models = []
@@ -185,10 +175,31 @@ def main():
     optimizers = [optim.AdamW(m.parameters(), lr=args.lr, weight_decay=1e-4) for m in models]
     criterion_ce = nn.CrossEntropyLoss()
     
+    resume_epoch = 0
+    resume_dir = os.path.join(args.save_dir, f"epoch_{resume_epoch}")
+    
+    if os.path.exists(resume_dir):
+        print(f"\n>>> 🔄 Resuming from Epoch {resume_epoch} checkpoints...")
+        for i, key in enumerate(model_keys):
+            fname = f"{key}_{args.method}_ep{resume_epoch}.pth"
+            load_path = os.path.join(resume_dir, fname)
+            checkpoint = torch.load(load_path, map_location=device)
+            if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+                # 에폭 3 이후 파일: 모델과 옵티마이저 둘 다 불러오기
+                models[i].module.model.load_state_dict(checkpoint['model_state_dict'])
+                optimizers[i].load_state_dict(checkpoint['optimizer_state_dict'])
+                print(f"    - Loaded Model & Optimizer: {fname}")
+            else:
+                # 에폭 2 파일: 모델 가중치만 불러오기
+                models[i].module.model.load_state_dict(checkpoint)
+                print(f"    - Loaded Model ONLY (Fresh Optimizer): {fname}")
+    else:
+        resume_epoch = 0 # 파일이 없으면 처음부터
+        
     print(f"\n>>> Start Training ({args.epochs} Epochs)...")
     
-    step = 0
-    for epoch in range(args.epochs):
+    step = resume_epoch * len(train_loader)
+    for epoch in range(resume_epoch, args.epochs):
         # [핵심] Lambda Warm-up: 초기 에폭에는 NCL을 끄고 CE 수렴 유도
         current_lambda = args.lambda_ncl if epoch >= args.warmup_epochs else 0.0
         print(f"\n[Epoch {epoch+1}/{args.epochs}] Current Lambda: {current_lambda:.4f}")
@@ -235,22 +246,22 @@ def main():
             
             for opt in optimizers: opt.step()
             
-            # [핵심 모니터링] Loss Ratio 계산 (CE와 NCL의 절대적인 크기 비교)
-            loss_ratio = (scaled_ncl_loss / ce_loss).item() if ce_loss.item() > 0 else 0.0
-            
-            # Wandb 로깅
-            if step % 10 == 0: # 10 스텝마다 히스토그램 및 로그 기록
+            # [수정] 10스텝에 한 번만 CPU로 값을 가져와서 기록 및 출력
+            if step % 10 == 0:
+                loss_ratio = (scaled_ncl_loss / ce_loss).item() if ce_loss.item() > 0 else 0.0
+                
                 wandb.log({
                     "Train/CE_Loss": ce_loss.item(),
                     "Train/NCL_Loss_Raw": ncl_loss.item(),
                     "Train/NCL_Loss_Scaled": scaled_ncl_loss.item(),
                     "Train/Loss_Ratio (NCL/CE)": loss_ratio,
                     "Diversity/Cosine_Sim_Mean": batch_sims.mean().item(),
-                    "Diversity/Cosine_Sim_Distribution": wandb.Histogram(batch_sims.numpy()),
                     "Epoch": epoch + 1
                 }, step=step)
                 
-            pbar.set_postfix({'CE': f"{ce_loss.item():.2f}", 'NCL(Sc)': f"{scaled_ncl_loss.item():.4f}", 'Ratio': f"{loss_ratio:.3f}"})
+                # 진행 바(tqdm) 업데이트도 10번에 한 번만!
+                pbar.set_postfix({'CE': f"{ce_loss.item():.2f}", 'NCL': f"{scaled_ncl_loss.item():.4f}"})
+                
             step += 1
             
         # 4. Save Checkpoints Per Epoch
@@ -262,13 +273,16 @@ def main():
             fname = f"{key}_{args.method}_ep{epoch+1}.pth"
             save_path = os.path.join(epoch_save_dir, fname)
             
-            # DataParallel을 사용했으므로 module.model.state_dict() 로 저장
-            torch.save(model.module.model.state_dict(), save_path)
+            # [핵심 수정] 모델 가중치와 옵티마이저 상태를 하나의 딕셔너리로 묶어서 저장!
+            checkpoint = {
+                'model_state_dict': model.module.model.state_dict(),
+                'optimizer_state_dict': optimizers[i].state_dict()
+            }
+            torch.save(checkpoint, save_path)
             
-        print(f"\n[Epoch {epoch+1}] Checkpoint saved at: {epoch_save_dir}")
+        print(f"\n[Epoch {epoch+1}] Checkpoint & Optimizer saved at: {epoch_save_dir}")
             
 
-        
     wandb.finish()
 
 if __name__ == "__main__":

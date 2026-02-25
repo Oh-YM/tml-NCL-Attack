@@ -102,7 +102,15 @@ def load_source_models(model_type, checkpoint_dir=None):
                         break
             
             if target_file:
-                net.model.load_state_dict(torch.load(target_file, map_location='cpu'))
+                # 1. 먼저 체크포인트를 메모리에 올립니다.
+                checkpoint = torch.load(target_file, map_location='cpu')
+                
+                # 2. [마법의 호환성 코드] 딕셔너리인지 확인하고 알맞게 까서 넣습니다.
+                if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+                    net.model.load_state_dict(checkpoint['model_state_dict']) # Margin (신버전)
+                else:
+                    net.model.load_state_dict(checkpoint) # ERM (구버전)
+                    
                 print(f"    ✅ Loaded Weights: {os.path.basename(target_file)}")
             else:
                 raise FileNotFoundError(f"❌ Checkpoint not found for {key} in {checkpoint_dir}")
