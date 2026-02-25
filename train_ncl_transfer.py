@@ -130,7 +130,7 @@ def main():
         model = timm.create_model(timm_name, pretrained=True)
         
         # Transfer Learning을 위한 분류기(Head) 무작위 초기화
-        model.reset_classifier(args.num_classes)
+        #model.reset_classifier(args.num_classes)
         
         # 0.5 Norm 래퍼 적용
         if 'ViT-Tiny' in key:
@@ -176,25 +176,6 @@ def main():
     criterion_ce = nn.CrossEntropyLoss()
     
     resume_epoch = 0
-    resume_dir = os.path.join(args.save_dir, f"epoch_{resume_epoch}")
-    
-    if os.path.exists(resume_dir):
-        print(f"\n>>> 🔄 Resuming from Epoch {resume_epoch} checkpoints...")
-        for i, key in enumerate(model_keys):
-            fname = f"{key}_{args.method}_ep{resume_epoch}.pth"
-            load_path = os.path.join(resume_dir, fname)
-            checkpoint = torch.load(load_path, map_location=device)
-            if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
-                # 에폭 3 이후 파일: 모델과 옵티마이저 둘 다 불러오기
-                models[i].module.model.load_state_dict(checkpoint['model_state_dict'])
-                optimizers[i].load_state_dict(checkpoint['optimizer_state_dict'])
-                print(f"    - Loaded Model & Optimizer: {fname}")
-            else:
-                # 에폭 2 파일: 모델 가중치만 불러오기
-                models[i].module.model.load_state_dict(checkpoint)
-                print(f"    - Loaded Model ONLY (Fresh Optimizer): {fname}")
-    else:
-        resume_epoch = 0 # 파일이 없으면 처음부터
         
     print(f"\n>>> Start Training ({args.epochs} Epochs)...")
     
@@ -204,7 +185,7 @@ def main():
         current_lambda = args.lambda_ncl if epoch >= args.warmup_epochs else 0.0
         print(f"\n[Epoch {epoch+1}/{args.epochs}] Current Lambda: {current_lambda:.4f}")
         
-        pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}")
+        pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}", mininterval=30.0, maxinterval=60.0, dynamic_ncols=True)
         
         for images, labels in pbar:
             images, labels = images.to(device), labels.to(device)

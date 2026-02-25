@@ -77,6 +77,13 @@ def load_source_models(model_type, checkpoint_dir=None):
         ('DeiT-Tiny', 'deit_tiny_patch16_224') 
     ]
     
+    # configs = [
+    #     ('ResNet-18_1', 'resnet18'),
+    #     ('ResNet-18_2', 'resnet18'),
+    #     ('ResNet-18_3', 'resnet18'),
+    #     ('ResNet-18_4', 'resnet18')
+    # ]
+    
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     is_standard = (model_type.lower() == 'standard')
     
