@@ -108,19 +108,19 @@ def main():
     #     ('DeiT-Tiny', 'deit_tiny_distilled_patch16_224')    # CNN 지식 증류 (Distillation)
     # ]
     
-    # configs = [
-    #     ('ResNet-18', 'resnet18'),         
-    #     ('Inception-v3', 'inception_v3'),  
-    #     ('ViT-Tiny', 'vit_tiny_patch16_224'), 
-    #     ('DeiT-Tiny', 'deit_tiny_patch16_224') 
-    # ]
-
     configs = [
-        ('ResNet-18_1', 'resnet18'),         
-        ('ResNet-18_2', 'resnet18'),  
-        ('ResNet-18_3', 'resnet18'), 
-        ('ResNet-18_4', 'resnet18') 
+        ('ResNet-18', 'resnet18'),         
+        ('Inception-v3', 'inception_v3'),  
+        ('ViT-Tiny', 'vit_tiny_patch16_224'), 
+        ('DeiT-Tiny', 'deit_tiny_patch16_224') 
     ]
+
+    # configs = [
+    #     ('ResNet-18_1', 'resnet18'),         
+    #     ('ResNet-18_2', 'resnet18'),  
+    #     ('ResNet-18_3', 'resnet18'), 
+    #     ('ResNet-18_4', 'resnet18') 
+    # ]
     
     models = []
     model_keys = []
