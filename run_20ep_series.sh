@@ -12,7 +12,7 @@ echo "==================================================="
 echo "🚀 1. Starting Hetero ERM (20 Epochs, No NCL, LR: 8e-5)"
 echo "==================================================="
 
-WANDB_NAME="Hetero_ERM_20Ep_NoHeadReset" python train_ncl_transfer.py \
+WANDB_NAME="Hetero_ERM_20Ep" python train_ncl_transfer.py \
     --wandb_project "G-NCL-Transfer-Study" \
     --save_dir "./experiments_results/Hetero_ERM_20Ep" \
     --method "margin" \
@@ -31,7 +31,7 @@ echo "==================================================="
 echo "🚀 2. Starting Hetero Margin NCL (20 Epochs, Tau=-0.05, LR: 8e-5)"
 echo "==================================================="
 
-WANDB_NAME="Hetero_Margin_20Ep_NoHeadReset" python train_ncl_transfer.py \
+WANDB_NAME="Hetero_Margin_20Ep" python train_ncl_transfer.py \
     --wandb_project "G-NCL-Transfer-Study" \
     --save_dir "./experiments_results/Hetero_Margin_20Ep" \
     --method "margin" \
