@@ -130,7 +130,7 @@ def main():
         model = timm.create_model(timm_name, pretrained=True)
         
         # Transfer Learning을 위한 분류기(Head) 무작위 초기화
-        #model.reset_classifier(args.num_classes)
+        model.reset_classifier(args.num_classes)
         
         # 0.5 Norm 래퍼 적용
         if 'ViT-Tiny' in key:
@@ -163,10 +163,10 @@ def main():
     train_loader = DataLoader( train_dataset, 
         batch_size=global_batch_size, 
         shuffle=True, 
-        num_workers=16,           # 기존 8에서 16(혹은 그 이상)으로 상향
+        num_workers=32,           # 기존 8에서 16(혹은 그 이상)으로 상향
         pin_memory=True, 
         persistent_workers=True,  # 에폭이 바뀔 때 worker를 죽이지 않고 유지 (시간 단축)
-        prefetch_factor=2         # 각 worker가 미리 가져올 배치 수
+        prefetch_factor=4         # 각 worker가 미리 가져올 배치 수
     )
     
     print(f"    Global Batch Size: {global_batch_size} | Total Images: {len(train_dataset)}")
@@ -175,8 +175,25 @@ def main():
     optimizers = [optim.AdamW(m.parameters(), lr=args.lr, weight_decay=1e-4) for m in models]
     criterion_ce = nn.CrossEntropyLoss()
     
-    resume_epoch = 0
-        
+    resume_epoch = 8  # 8에폭부터 강제 시작
+    resume_dir = os.path.join(args.save_dir, f"epoch_{resume_epoch}")
+    
+    if os.path.exists(resume_dir):
+        print(f"\n>>> 🔄 강제 이어하기: Epoch {resume_epoch} 체크포인트 로드 중...")
+        for i, key in enumerate(model_keys):
+            fname = f"{key}_{args.method}_ep{resume_epoch}.pth"
+            load_path = os.path.join(resume_dir, fname)
+            checkpoint = torch.load(load_path, map_location=device)
+            
+            # 우리가 저장해둔 모멘텀/옵티마이저 상태 완벽 복구
+            if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+                models[i].module.model.load_state_dict(checkpoint['model_state_dict'])
+                optimizers[i].load_state_dict(checkpoint['optimizer_state_dict'])
+                print(f"    - [성공] Model & Optimizer 복구 완료: {fname}")
+    else:
+        print(f"❌ 에러: {resume_dir} 경로에 8에폭 체크포인트를 찾을 수 없습니다!")
+        exit()
+
     print(f"\n>>> Start Training ({args.epochs} Epochs)...")
     
     step = resume_epoch * len(train_loader)
